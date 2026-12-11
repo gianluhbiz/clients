@@ -5,6 +5,7 @@ import Home from './Home'
 import { endSession, startSession } from './lib/store'
 import { supabase } from './lib/supabase'
 import Login from './Login'
+import Visits from './Visits'
 
 export default function App() {
   // undefined = sessione ancora in verifica
@@ -26,7 +27,8 @@ export default function App() {
 
   return (
     <Routes>
-      {/* Una sola pagina: il dettaglio cliente (/c/:id) si apre come pannello sopra la lista */}
+      <Route path="/visite/:siteId?" element={<Visits />} />
+      {/* Clienti: il dettaglio (/c/:id) si apre come pannello sopra la lista */}
       <Route path="*" element={<Home />} />
     </Routes>
   )

@@ -5,6 +5,7 @@ import { ClientForm } from './components/ClientForm'
 import { ClientRow } from './components/ClientRow'
 import { Logo } from './components/Logo'
 import { Menu } from './components/Menu'
+import { Nav } from './components/Nav'
 import { Dot } from './components/Status'
 import { STATUS, STATUS_ORDER } from './lib/meta'
 import { clients, useClients, useStoreMeta } from './lib/store'
@@ -139,10 +140,8 @@ export default function Home() {
     <div className="min-h-dvh">
       <header className="sticky top-0 z-10 border-b border-zinc-200/70 bg-zinc-50/85 backdrop-blur">
         <div className="mx-auto flex max-w-4xl items-center gap-2 px-4 py-3 sm:gap-3">
-          <div className="flex shrink-0 items-center gap-2 font-semibold">
-            <Logo className="size-8 rounded-lg shadow-sm shadow-zinc-900/20" />
-            <span className="hidden sm:inline">Clienti</span>
-          </div>
+          <Logo className="size-8 rounded-lg shadow-sm shadow-zinc-900/20" />
+          <Nav />
           <div className="relative flex-1">
             <i className="ri-search-line pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-zinc-400" />
             <input
