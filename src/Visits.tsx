@@ -6,7 +6,7 @@ import { Menu } from './components/Menu'
 import { Nav } from './components/Nav'
 import { supabase } from './lib/supabase'
 import { trackingSnippet } from './lib/tracker'
-import { todayISO } from './lib/utils'
+import { parseISO, toISO, todayISO } from './lib/utils'
 
 interface Site {
   id: string
@@ -37,6 +37,7 @@ const PERIODS = [
   { days: 7, label: '7 gg' },
   { days: 30, label: '30 gg' },
   { days: 90, label: '90 gg' },
+  { days: 0, label: 'Tutto' },
 ]
 
 const DEVICES: Record<string, { label: string; icon: string }> = {
@@ -47,6 +48,7 @@ const DEVICES: Record<string, { label: string; icon: string }> = {
 
 const num = new Intl.NumberFormat('it-IT')
 const dayFmt = new Intl.DateTimeFormat('it-IT', { day: 'numeric', month: 'short' })
+const monthFmt = new Intl.DateTimeFormat('it-IT', { month: 'short', year: 'numeric' })
 
 const SETUP_HINT = 'Tabelle non trovate: esegui supabase/analytics.sql nel SQL Editor di Supabase.'
 const errorText = (e: { code?: string; message?: string }) =>
@@ -54,27 +56,78 @@ const errorText = (e: { code?: string; message?: string }) =>
     ? SETUP_HINT
     : 'Impossibile caricare i dati. Controlla la connessione e riprova.'
 
-/** Tutti gli intervalli del periodo, anche quelli senza visite */
-function buckets(days: number) {
-  const pad = (n: number) => String(n).padStart(2, '0')
-  if (days <= 1) {
-    const h = new Date().getHours()
-    return Array.from({ length: h + 1 }, (_, i) => `${todayISO()}T${pad(i)}:00`)
-  }
-  return Array.from({ length: days }, (_, i) => `${todayISO(i - days + 1)}T00:00`)
+type Unit = 'hour' | 'day' | 'week' | 'month'
+interface Bar {
+  key: string
+  label: string
+  views: number
+  visitors: number
 }
 
-function bucketLabel(b: string, hourly: boolean) {
-  if (hourly) return `${b.slice(11, 13)}:00`
-  const [y, mo, d] = b.slice(0, 10).split('-').map(Number)
-  return dayFmt.format(new Date(y, mo - 1, d))
+const UNIT_TITLE: Record<Unit, string> = {
+  hour: 'Oggi, per ora',
+  day: 'Per giorno',
+  week: 'Per settimana',
+  month: 'Per mese',
+}
+
+/**
+ * Barre del grafico, anche per gli intervalli senza visite.
+ * "Tutto" parte dal primo giorno con visite; oltre 90 giorni raggruppa per
+ * settimana, oltre un anno per mese. I visitatori sono la somma dei visitatori
+ * giornalieri (il codice anonimo cambia ogni giorno).
+ */
+function chartData(series: Point[], days: number): { unit: Unit; bars: Bar[] } {
+  const by = new Map(series.map((p) => [p.bucket, p]))
+  const pad = (n: number) => String(n).padStart(2, '0')
+
+  if (days === 1) {
+    const bars = Array.from({ length: new Date().getHours() + 1 }, (_, h) => {
+      const p = by.get(`${todayISO()}T${pad(h)}:00`)
+      return { key: String(h), label: `${pad(h)}:00`, views: p?.views ?? 0, visitors: p?.visitors ?? 0 }
+    })
+    return { unit: 'hour', bars }
+  }
+
+  let n = days
+  if (days === 0) {
+    const first = series[0]?.bucket.slice(0, 10) ?? todayISO()
+    n = Math.round((parseISO(todayISO()).getTime() - parseISO(first).getTime()) / 86_400_000) + 1
+  }
+  const unit: Unit = n > 365 ? 'month' : n > 90 ? 'week' : 'day'
+
+  const groups = new Map<string, Bar>()
+  for (let i = 0; i < n; i++) {
+    const d = todayISO(i - n + 1)
+    const dt = parseISO(d)
+    let key = d
+    let label = dayFmt.format(dt)
+    if (unit === 'month') {
+      key = d.slice(0, 7)
+      label = monthFmt.format(dt)
+    } else if (unit === 'week') {
+      const monday = new Date(dt)
+      monday.setDate(dt.getDate() - ((dt.getDay() + 6) % 7))
+      key = toISO(monday)
+      label = `sett. ${dayFmt.format(monday)}`
+    }
+    const p = by.get(`${d}T00:00`)
+    const g = groups.get(key) ?? { key, label, views: 0, visitors: 0 }
+    g.views += p?.views ?? 0
+    g.visitors += p?.visitors ?? 0
+    groups.set(key, g)
+  }
+  return { unit, bars: [...groups.values()] }
 }
 
 export default function Visits() {
   const { siteId } = useParams()
   const nav = useNavigate()
   const [sites, setSites] = useState<Site[] | null>(null)
-  const [days, setDays] = useState(() => Number(localStorage.getItem('visite:days')) || 7)
+  const [days, setDays] = useState(() => {
+    const saved = localStorage.getItem('visite:days')
+    return saved === null ? 7 : Number(saved) // 0 = tutto
+  })
   const [result, setResult] = useState<{ key: string; stats: Stats } | null>(null)
   const [error, setError] = useState('')
   const [dialog, setDialog] = useState<'new' | 'code' | null>(null)
@@ -109,7 +162,7 @@ export default function Visits() {
   useEffect(() => {
     if (!currentId) return
     let alive = true
-    supabase.rpc('site_stats', { p_site: currentId, p_days: days }).then(({ data, error }) => {
+    supabase.rpc('site_stats', { p_site: currentId, p_days: days || 36500 }).then(({ data, error }) => {
       if (!alive) return
       if (error) return setError(errorText(error))
       setError('')
@@ -327,9 +380,7 @@ function Kpi({ label, value, extra }: { label: string; value: string; extra?: Re
 
 function Chart({ series, days }: { series: Point[]; days: number }) {
   const [hover, setHover] = useState<number | null>(null)
-  const hourly = days <= 1
-  const byBucket = new Map(series.map((p) => [p.bucket, p]))
-  const points = buckets(days).map((b) => byBucket.get(b) ?? { bucket: b, views: 0, visitors: 0 })
+  const { unit, bars: points } = chartData(series, days)
   const max = Math.max(1, ...points.map((p) => p.views))
   const shown = hover !== null ? points[hover] : null
   const totalVisitors = points.reduce((s, p) => s + p.visitors, 0)
@@ -339,7 +390,7 @@ function Chart({ series, days }: { series: Point[]; days: number }) {
     <div className="rounded-xl border border-zinc-200 bg-white p-4 shadow-sm shadow-zinc-900/[0.03]">
       <div className="mb-4 flex items-baseline justify-between gap-3 text-sm">
         <span className="font-medium">
-          {shown ? bucketLabel(shown.bucket, hourly) : hourly ? 'Oggi, per ora' : 'Per giorno'}
+          {shown ? shown.label : UNIT_TITLE[unit]}
         </span>
         <span className="flex items-center gap-3 text-xs text-zinc-500 tabular-nums">
           <span className="flex items-center gap-1.5">
@@ -355,7 +406,7 @@ function Chart({ series, days }: { series: Point[]; days: number }) {
       <div className="flex h-40 items-end gap-px" onMouseLeave={() => setHover(null)}>
         {points.map((p, i) => (
           <div
-            key={p.bucket}
+            key={p.key}
             onMouseEnter={() => setHover(i)}
             className="relative flex h-full flex-1 items-end justify-center"
           >
@@ -372,7 +423,7 @@ function Chart({ series, days }: { series: Point[]; days: number }) {
       </div>
       <div className="mt-2 flex justify-between text-xs text-zinc-400">
         {ticks.map((t, i) => (
-          <span key={i}>{points[t] ? bucketLabel(points[t].bucket, hourly) : ''}</span>
+          <span key={i}>{points[t]?.label ?? ''}</span>
         ))}
       </div>
     </div>

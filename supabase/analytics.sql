@@ -64,6 +64,9 @@ create table if not exists private.daily_salt (
   salt text not null default gen_random_uuid()::text
 );
 
+-- Nessuna policy: nessuno può leggerla dall'API. La funzione track (security definer) sì.
+alter table private.daily_salt enable row level security;
+
 -- Registra una visita: chiamata dallo snippet nei tuoi siti -----------------
 
 create or replace function public.track(
